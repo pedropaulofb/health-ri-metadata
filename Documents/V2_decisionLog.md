@@ -1,3 +1,6 @@
+This log records the modelling decisions made for version 2 of the Health-RI Metadata Model. References to drafts and implementation constraints reflect the context at the time of each decision.
+
+For the published v2.1.0 model, see the [technical specification](https://health-ri.github.io/metadata-documentation/releases/v2.1.0/) and the [modelling rationale](https://doi.org/10.5281/zenodo.24396797).
 
 ## Choice to adhere to one flavor of access rights in HealthDCAT-AP 
 **Date of decision:** 2024-11-29
@@ -198,7 +201,7 @@ In addition, some institutes do not work with the so far proposed identifier sys
   * [ISNI](https://isni.org/) - for organizations and people 
   * [ROR](https://ror.org/) - for research organizations 
   * [TOOI](https://standaarden.overheid.nl/tooi/waardelijsten/) - Dutch public organizations / governmental bodies 
-  * [Wikidata](https://www.wikidata.org/wiki/%5BWikidata%5D(https://www.wikidata.org/wiki/Wikidata:Main_Page):Main_Page) - for anything; last resort; temporary solution until the organization creates an ID 
+  * [Wikidata](https://www.wikidata.org/wiki/Wikidata:Main_Page) - for anything; last resort; temporary solution until the organization creates an ID 
 
 **Consequences**
 <!-- What happens now? -->
