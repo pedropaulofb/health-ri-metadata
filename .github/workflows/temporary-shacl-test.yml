@@ -1,0 +1,87 @@
+name: Temporary SHACL validation of eed6aa0
+on:
+  push:
+    branches:
+      - validation/eed6aa0-shacl-tests
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: eed6aa08d205a0d081ecb55c9756aaca835b3f56
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install Hatch
+        run: pipx install hatch
+      - name: Verify tested revision
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = 'eed6aa08d205a0d081ecb55c9756aaca835b3f56'
+      - name: Run existing test suite
+        run: |
+          hatch run python --version
+          hatch run pytest
+      - name: Verify publisher test sensitivity
+        run: |
+          hatch run python - <<'PY'
+          import runpy
+          from pyshacl import validate
+          from rdflib import Graph, Literal
+          from rdflib.namespace import DCAT, DCTERMS, RDF, SH
+
+          core = "Formalisation(shacl)/Core"
+          fixture_path = "tests/testdata/dataset-nopublisher.ttl"
+          shape_path = f"{core}/FairDataPointShape/Dataset.ttl"
+
+          def check(data, shapes):
+              conforms, _, report = validate(
+                  data_graph=data, shacl_graph=shapes,
+                  allow_warnings=False, meta_shacl=True,
+              )
+              assert conforms, report
+
+          # Positive control: restore only the original publisher.
+          data = Graph().parse(fixture_path, format="turtle")
+          dataset, = data.subjects(RDF.type, DCAT.Dataset)
+          source = Graph().parse(f"{core}/Example-Data/example-dataset.ttl", format="turtle")
+          publisher, = source.objects(dataset, DCTERMS.publisher)
+          assert not list(data.objects(dataset, DCTERMS.publisher))
+          data.add((dataset, DCTERMS.publisher, publisher))
+          for triple in source.triples((publisher, None, None)):
+              data.add(triple)
+          check(data, shape_path)
+          print("PASS: the same fixture conforms with its valid publisher restored.")
+
+          # Mutation control: remove just the publisher minimum count in memory.
+          data = Graph().parse(fixture_path, format="turtle")
+          shapes = Graph().parse(shape_path, format="turtle")
+          dataset_shape, = shapes.subjects(SH.targetClass, DCAT.Dataset)
+          publisher_shape, = [
+              p for p in shapes.objects(dataset_shape, SH.property)
+              if (p, SH.path, DCTERMS.publisher) in shapes
+          ]
+          assert set(shapes.objects(publisher_shape, SH.minCount)) == {Literal(1)}
+          shapes.remove((publisher_shape, SH.minCount, Literal(1)))
+          check(data, shapes)
+          print("PASS: the missing-publisher fixture conforms after removing only sh:minCount.")
+
+          # Execute the actual repaired test with the mutated shape.
+          test = runpy.run_path("tests/test_shacl.py")["test_dataset_without_publisher"]
+          test.__globals__["get_shacl_path"] = lambda _: shapes
+          try:
+              test()
+          except AssertionError as exc:
+              assert "Conforms: True" in str(exc), f"Unexpected test failure: {exc}"
+              print("PASS: the repaired test fails when the required publisher constraint is removed.")
+          else:
+              raise AssertionError("The repaired test did not detect the removed constraint.")
+          PY
+      - name: Verify clean checkout
+        run: git diff --exit-code
