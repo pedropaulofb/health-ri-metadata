@@ -1,0 +1,30 @@
+name: Temporary SHACL validation of 228af18
+on:
+  push:
+    branches:
+      - validation/228af18-shacl-tests
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 228af1893be3000ced0ca77eb93378928e604bd2
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install Hatch
+        run: pipx install hatch
+      - name: Verify tested revision
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = '228af1893be3000ced0ca77eb93378928e604bd2'
+      - name: Run existing test suite
+        run: |
+          hatch run python --version
+          hatch run pytest
