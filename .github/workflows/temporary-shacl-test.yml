@@ -1,0 +1,30 @@
+name: Temporary SHACL validation of 3ac0a09
+on:
+  push:
+    branches:
+      - validation/3ac0a09-shacl-tests
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 3ac0a09148a97027cdc48e38b64b79f5f2e7cb0e
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install Hatch
+        run: pipx install hatch
+      - name: Verify tested revision
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = '3ac0a09148a97027cdc48e38b64b79f5f2e7cb0e'
+      - name: Run existing test suite
+        run: |
+          hatch run python --version
+          hatch run pytest
