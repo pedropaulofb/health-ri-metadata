@@ -1,0 +1,105 @@
+name: Temporary SHACL validation of 2cd3dfd
+on:
+  push:
+    branches:
+      - validation/2cd3dfd-shacl-tests
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2cd3dfd822cb0e2f584ce12524c629a35243af3e
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install Hatch
+        run: pipx install hatch
+      - name: Verify tested revision
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = '2cd3dfd822cb0e2f584ce12524c629a35243af3e'
+      - name: Run existing test suite
+        run: |
+          hatch run python --version
+          hatch run pytest -v
+      - name: Verify positive controls and nested constraint sensitivity
+        run: |
+          hatch run python - <<'PY'
+          import runpy
+          from pyshacl import validate
+          from rdflib import Graph, Literal, URIRef
+          from rdflib.namespace import DCAT, DCTERMS, FOAF, RDF, SH, VCARD
+
+          fixture_path = "tests/testdata/dataset-nested-validation.ttl"
+          shape_path = "Formalisation(shacl)/Core/FairDataPointShape/Dataset.ttl"
+
+          def baseline():
+              data = Graph().parse(fixture_path, format="turtle")
+              dataset, = data.subjects(RDF.type, DCAT.Dataset)
+              return data, dataset
+
+          def check(data, shapes, expected=True):
+              conforms, _, report = validate(
+                  data_graph=data, shacl_graph=shapes,
+                  allow_warnings=False, meta_shacl=True,
+              )
+              assert conforms == expected, report
+
+          scenarios = (
+              ("publisher-missing-name", DCTERMS.publisher, FOAF.name, None, SH.minCount, SH.MinCountConstraintComponent),
+              ("contact-point-missing-email", DCAT.contactPoint, VCARD.hasEmail, None, SH.minCount, SH.MinCountConstraintComponent),
+              ("contact-point-language-tagged-name", DCAT.contactPoint, VCARD.fn, Literal("Foo Bar", lang="en"), SH.datatype, SH.DatatypeConstraintComponent),
+          )
+          for label, dataset_path, nested_path, replacement, predicate, component in scenarios:
+              data, dataset = baseline()
+              nested_node, = data.objects(dataset, dataset_path)
+              original, = data.objects(nested_node, nested_path)
+              data.remove((nested_node, nested_path, original))
+              if replacement is not None:
+                  data.add((nested_node, nested_path, replacement))
+              check(data, shape_path, expected=False)
+              if replacement is not None:
+                  data.remove((nested_node, nested_path, replacement))
+              data.add((nested_node, nested_path, original))
+              check(data, shape_path)
+              print(f"PASS: {label}: restoring only the original property restores conformance.")
+
+              shapes = Graph().parse(shape_path, format="turtle")
+              dataset_shape = URIRef("http://data.health-ri.nl/core/p2/DatasetShape")
+              assert (dataset_shape, SH.targetClass, DCAT.Dataset) in shapes
+              outer_shape, = [
+                  p for p in shapes.objects(dataset_shape, SH.property)
+                  if (p, SH.path, dataset_path) in shapes
+              ]
+              node_shape, = shapes.objects(outer_shape, SH.node)
+              property_shape, = [
+                  p for p in shapes.objects(node_shape, SH.property)
+                  if (p, SH.path, nested_path) in shapes
+              ]
+              constraint, = shapes.objects(property_shape, predicate)
+              shapes.remove((property_shape, predicate, constraint))
+              data, dataset = baseline()
+              nested_node, = data.objects(dataset, dataset_path)
+              original, = data.objects(nested_node, nested_path)
+              data.remove((nested_node, nested_path, original))
+              if replacement is not None:
+                  data.add((nested_node, nested_path, replacement))
+              check(data, shapes)
+              test = runpy.run_path("tests/test_shacl.py")["test_dataset_invalid_nested_metadata"]
+              test.__globals__["get_shacl_path"] = lambda _: shapes
+              try:
+                  test(baseline(), dataset_path, nested_path, replacement, component)
+              except AssertionError as exc:
+                  assert "Conforms: True" in str(exc), f"Unexpected test failure: {exc}"
+                  print(f"PASS: {label}: repaired test detects removal of its specific constraint.")
+              else:
+                  raise AssertionError(f"Test missed removed constraint: {label}")
+          PY
+      - name: Verify clean checkout
+        run: git diff --exit-code
