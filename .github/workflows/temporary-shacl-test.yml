@@ -1,0 +1,77 @@
+name: Temporary SHACL validation of 9ea0e68
+on:
+  push:
+    branches:
+      - validation/9ea0e68-shacl-tests
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9ea0e6888df64daa4ba25b560ee38ece8b1a1060
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install Hatch
+        run: pipx install hatch
+      - name: Verify tested revision
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = '9ea0e6888df64daa4ba25b560ee38ece8b1a1060'
+      - name: Run existing test suite
+        run: |
+          hatch run python --version
+          hatch run pytest
+      - name: Verify target guard against review scenario
+        run: |
+          hatch run python - <<'PY'
+          import runpy
+          from pyshacl import validate
+          from rdflib import Graph, URIRef
+          from rdflib.namespace import DCAT, RDF, SH
+
+          shape_path = "Formalisation(shacl)/Core/FairDataPointShape/Dataset.ttl"
+          fixture_path = "tests/testdata/dataset-nomodified.ttl"
+          shapes = Graph().parse(shape_path, format="turtle")
+          intended = URIRef("http://data.health-ri.nl/core/p2/DatasetShape")
+          decoy = URIRef("urn:test:unrelated-empty-shape")
+          assert (intended, SH.targetClass, DCAT.Dataset) in shapes
+          shapes.remove((intended, SH.targetClass, DCAT.Dataset))
+          shapes.add((decoy, RDF.type, SH.NodeShape))
+          shapes.add((decoy, SH.targetClass, DCAT.Dataset))
+
+          assert (None, SH.targetClass, DCAT.Dataset) in shapes
+          data = Graph().parse(fixture_path, format="turtle")
+          conforms, _, report = validate(data_graph=data, shacl_graph=shapes, allow_warnings=False, meta_shacl=True)
+          assert conforms, report
+          print("PASS: original guard and conformance check would pass with the decoy target.")
+
+          # Inject only the mutated shapes into the real repaired test.
+          test = runpy.run_path("tests/test_shacl.py")["test_dataset_without_modified"]
+          original_graph = test.__globals__["Graph"]
+
+          class MutatedGraph(original_graph):
+              def parse(self, source, *args, **kwargs):
+                  if source == shape_path:
+                      return shapes
+                  return super().parse(source, *args, **kwargs)
+
+          test.__globals__["Graph"] = MutatedGraph
+          try:
+              test()
+          except AssertionError as exc:
+              import traceback
+              frame = traceback.extract_tb(exc.__traceback__)[-1]
+              assert "dataset_shape, SH.targetClass, DCAT.Dataset" in frame.line, frame
+              print("PASS: repaired test fails specifically at the intended shape target assertion.")
+          else:
+              raise AssertionError("Repaired test accepted the decoy target.")
+          PY
+      - name: Verify clean checkout
+        run: git diff --exit-code
