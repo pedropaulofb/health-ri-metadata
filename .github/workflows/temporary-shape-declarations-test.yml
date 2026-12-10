@@ -1,0 +1,119 @@
+name: Temporary validation of module cleanup and shape declarations
+on:
+  push:
+    branches:
+      - validation/ce6e044-shape-declarations
+permissions:
+  contents: read
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: eebcf39d597a08ac686b8d590085681c35aa80c1
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install Hatch
+        run: pipx install hatch
+      - name: Verify tested revision
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = 'eebcf39d597a08ac686b8d590085681c35aa80c1'
+      - name: Run existing test suite
+        run: |
+          hatch run python --version
+          hatch run pytest
+      - name: Verify clean checkout
+        run: git diff --exit-code
+  shape-integrity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ce6e044775a614f2a57af7b040a5208d084516b1
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install Hatch
+        run: pipx install hatch
+      - name: Verify tested revision
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = 'ce6e044775a614f2a57af7b040a5208d084516b1'
+      - name: Run complete test suite
+        run: |
+          hatch run python --version
+          hatch run pytest -v
+      - name: Verify discovery and detection of introduced defects
+        run: |
+          hatch run python - <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          import runpy
+          from tempfile import TemporaryDirectory
+
+          import pytest
+
+          module = runpy.run_path("tests/test_shape_integrity.py")
+          files = module["SHAPE_FILES"]
+          root = module["SHACL_ROOT"]
+          test = module["test_shape_integrity"]
+          groups = Counter()
+          for path in files:
+              parts = path.relative_to(root).parts
+              group = parts[1] if parts[0] == "Core" else "Modules"
+              groups[group] += 1
+          assert groups == {
+              "PiecesShape": 19,
+              "FairDataPointShape": 7,
+              "ValidationShape": 1,
+              "Modules": 1,
+          }, groups
+          print(f"PASS: discovered exactly the 28 expected shape files: {dict(groups)}")
+
+          source = root / "Core" / "FairDataPointShape" / "Dataset.ttl"
+          text = source.read_text(encoding="utf-8")
+          with TemporaryDirectory() as directory:
+              path = Path(directory) / "empty.ttl"
+              path.write_text("\n", encoding="utf-8")
+              with pytest.raises(AssertionError, match="no SHACL node or property shape declarations found") as exc:
+                  test(path)
+              assert str(path) in str(exc.value)
+              print("PASS: empty Turtle file rejected with the affected file path.")
+
+              path = Path(directory) / "vocabulary-only.ttl"
+              path.write_text('<urn:concept> a <http://www.w3.org/2004/02/skos/core#Concept> .\n', encoding="utf-8")
+              with pytest.raises(AssertionError, match="no SHACL node or property shape declarations found") as exc:
+                  test(path)
+              assert str(path) in str(exc.value)
+              print("PASS: vocabulary-only Turtle file rejected with the affected file path.")
+
+              path = Path(directory) / "syntax-error.ttl"
+              path.write_text(text + "\n<urn:broken> <urn:missing-object> .\n", encoding="utf-8")
+              with pytest.raises(pytest.fail.Exception, match="invalid Turtle syntax") as exc:
+                  test(path)
+              assert str(path) in str(exc.value)
+              print("PASS: malformed Turtle is still rejected with the affected file path.")
+
+              path = Path(directory) / "structural-error.ttl"
+              path.write_text(
+                  text + '\n<urn:invalid-shape> a <http://www.w3.org/ns/shacl#PropertyShape> ; '
+                  '<http://www.w3.org/ns/shacl#path> <urn:property> ; '
+                  '<http://www.w3.org/ns/shacl#minCount> "not-an-integer" .\n',
+                  encoding="utf-8",
+              )
+              with pytest.raises(AssertionError, match="Meta-SHACL validation failed") as exc:
+                  test(path)
+              assert str(path) in str(exc.value)
+              print("PASS: invalid SHACL constraint is still rejected with the affected file path.")
+          PY
+      - name: Verify clean checkout
+        run: git diff --exit-code
