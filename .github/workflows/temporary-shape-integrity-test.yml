@@ -1,0 +1,106 @@
+name: Temporary shape integrity and manual workflow validation
+on:
+  push:
+    branches:
+      - validation/278fa30-shape-integrity
+permissions:
+  contents: read
+jobs:
+  shape-integrity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 278fa30ad649a41aa2b8e0374d6b28440c9ed403
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install Hatch
+        run: pipx install hatch
+      - name: Verify tested revision
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = '278fa30ad649a41aa2b8e0374d6b28440c9ed403'
+      - name: Run complete test suite
+        run: |
+          hatch run python --version
+          hatch run pytest -v
+      - name: Verify inventory and detection of introduced defects
+        run: |
+          hatch run python - <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          import runpy
+          from tempfile import TemporaryDirectory
+
+          import pytest
+
+          module = runpy.run_path("tests/test_shape_integrity.py")
+          files = module["SHAPE_FILES"]
+          root = module["SHACL_ROOT"]
+          test = module["test_shape_integrity"]
+          groups = Counter()
+          for path in files:
+              parts = path.relative_to(root).parts
+              group = parts[1] if parts[0] == "Core" else "Modules"
+              groups[group] += 1
+          assert groups == {
+              "PiecesShape": 19,
+              "FairDataPointShape": 7,
+              "ValidationShape": 1,
+              "Modules": 3,
+          }, groups
+          print(f"PASS: discovered exactly the 30 expected shape files: {dict(groups)}")
+
+          source = root / "Core" / "FairDataPointShape" / "Dataset.ttl"
+          text = source.read_text(encoding="utf-8")
+          with TemporaryDirectory() as directory:
+              path = Path(directory) / "syntax-error.ttl"
+              path.write_text(text + "\n<urn:broken> <urn:missing-object> .\n", encoding="utf-8")
+              with pytest.raises(pytest.fail.Exception, match="invalid Turtle syntax") as exc:
+                  test(path)
+              assert str(path) in str(exc.value)
+              print("PASS: malformed Turtle is rejected with the affected file path.")
+
+              path = Path(directory) / "structural-error.ttl"
+              path.write_text(
+                  text + '\n<urn:invalid-shape> a <http://www.w3.org/ns/shacl#PropertyShape> ; '
+                  '<http://www.w3.org/ns/shacl#path> <urn:property> ; '
+                  '<http://www.w3.org/ns/shacl#minCount> "not-an-integer" .\n',
+                  encoding="utf-8",
+              )
+              with pytest.raises(AssertionError, match="Meta-SHACL validation failed") as exc:
+                  test(path)
+              assert str(path) in str(exc.value)
+              print("PASS: syntactically valid RDF with an invalid SHACL constraint is rejected with the affected file path.")
+          PY
+      - name: Verify clean checkout
+        run: git diff --exit-code
+  manual-workflow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 18d0f71f372a10327324da3670afd52b2594a110
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install Hatch
+        run: pipx install hatch
+      - name: Verify tested revision and dispatch declaration
+        run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = '18d0f71f372a10327324da3670afd52b2594a110'
+          grep -Fx '  workflow_dispatch:' .github/workflows/ci.yml
+      - name: Run tests
+        run: |
+          hatch run python --version
+          hatch run pytest
+      - name: Verify clean checkout
+        run: git diff --exit-code
