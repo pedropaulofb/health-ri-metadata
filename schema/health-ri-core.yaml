@@ -34,3 +34,5 @@ imports:
 - catalogue-model
 - supporting-entities
 - tabular-model
+
+# Disposable workflow qualification: no semantic change.
